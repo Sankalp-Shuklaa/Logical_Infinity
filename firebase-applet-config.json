@@ -1,10 +1,8 @@
 {
-  "projectId": "static-cirrus-437015-d8",
-  "appId": "1:539829508020:web:afbbd3912d144eb7a1c4e1",
-  "apiKey": "AIzaSyAnEUAjzZYCNoLCAFPg4wgKDeQn4KatDxE",
-  "authDomain": "static-cirrus-437015-d8.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-d2ef68f5-39dc-4f31-96f0-debf7a4af7cf",
-  "storageBucket": "static-cirrus-437015-d8.firebasestorage.app",
-  "messagingSenderId": "539829508020",
-  "measurementId": ""
+  "apiKey": "AIzaSyBIQx9IUEcdWlvZb00P0r1ZwFSO74OhBQw",
+  "authDomain": "logical-infinity-7ea1e.firebaseapp.com",
+  "projectId": "logical-infinity-7ea1e",
+  "storageBucket": "logical-infinity-7ea1e.firebasestorage.app",
+  "messagingSenderId": "228752768917",
+  "appId": "1:228752768917:web:89b89570fc434675ce409c"
 }
