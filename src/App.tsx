@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
   Menu, Plus, Settings, MessageSquare, Mic, ArrowUp, 
-  Zap, Globe, Calculator, Users,
-  Hexagon, LogOut, LogIn, Paperclip, X, CheckCheck, FileText, Image as ImageIcon
+  Zap, Globe, Calculator, Users, Target, Download,
+  Hexagon, LogOut, LogIn, Paperclip, X, CheckCheck, FileText, Image as ImageIcon, Flame
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkMath from 'remark-math';
@@ -11,11 +11,18 @@ import { ParticleCanvas } from './components/ParticleCanvas';
 import { TypingAnimation } from './components/TypingAnimation';
 import { auth, signInWithGoogle, logout, db } from './firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { collection, addDoc, query, orderBy, onSnapshot, serverTimestamp, doc, setDoc, where, updateDoc, getDoc } from 'firebase/firestore';
+import { collection, addDoc, query, orderBy, onSnapshot, serverTimestamp, doc, setDoc, where, updateDoc, getDoc, getDocs } from 'firebase/firestore';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 // Initialize Gemini
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+let ai: GoogleGenAI | null = null;
+try {
+  if (process.env.GEMINI_API_KEY) {
+    ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+  }
+} catch (e) {
+  console.error("Failed to initialize Gemini:", e);
+}
 
 type Message = {
   id: string;
@@ -106,8 +113,13 @@ export default function App() {
   const [interimTranscript, setInterimTranscript] = useState('');
   const recognitionRef = useRef<any>(null);
   const [mathRendering, setMathRendering] = useState(true);
-  const [peerMode, setPeerMode] = useState(false);
   const [language, setLanguage] = useState('English');
+  const [practiceMode, setPracticeMode] = useState(false);
+  const [practiceTopic, setPracticeTopic] = useState('');
+  const [tone, setTone] = useState<'eli5' | 'peer' | 'researcher'>('peer');
+  const [logicPoints, setLogicPoints] = useState(0);
+  const [currentStreak, setCurrentStreak] = useState(0);
+  const [isSolved, setIsSolved] = useState(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -190,25 +202,55 @@ export default function App() {
         const userDocRef = doc(db, 'users', currentUser.uid);
         try {
           const userDoc = await getDoc(userDocRef);
+          const today = new Date().toISOString().split('T')[0];
+          
           if (!userDoc.exists()) {
             const userData: any = {
               uid: currentUser.uid,
               email: currentUser.email || '',
               role: 'user',
-              createdAt: serverTimestamp()
+              createdAt: serverTimestamp(),
+              logicPoints: 0,
+              currentStreak: 1,
+              lastActiveDate: today
             };
             if (currentUser.displayName) userData.name = currentUser.displayName.substring(0, 99);
             if (currentUser.photoURL) userData.photoUrl = currentUser.photoURL.substring(0, 999);
             
             await setDoc(userDocRef, userData);
+            setLogicPoints(0);
+            setCurrentStreak(1);
           } else {
+            const data = userDoc.data();
+            let newStreak = data.currentStreak || 0;
+            let lastActive = data.lastActiveDate || '';
+            
+            if (lastActive !== today) {
+              const yesterday = new Date();
+              yesterday.setDate(yesterday.getDate() - 1);
+              const yesterdayStr = yesterday.toISOString().split('T')[0];
+              
+              if (lastActive === yesterdayStr) {
+                newStreak += 1;
+              } else {
+                newStreak = 1;
+              }
+            }
+            
             const updateData: any = {};
             if (currentUser.displayName) updateData.name = currentUser.displayName.substring(0, 99);
             if (currentUser.photoURL) updateData.photoUrl = currentUser.photoURL.substring(0, 999);
+            if (lastActive !== today) {
+              updateData.lastActiveDate = today;
+              updateData.currentStreak = newStreak;
+            }
             
             if (Object.keys(updateData).length > 0) {
               await updateDoc(userDocRef, updateData);
             }
+            
+            setLogicPoints(data.logicPoints || 0);
+            setCurrentStreak(newStreak);
           }
         } catch (e) {
           handleFirestoreError(e, OperationType.WRITE, 'users');
@@ -262,9 +304,48 @@ export default function App() {
 
   const chatSessionRef = useRef<any>(null);
 
-  const handleSend = async (text: string = input) => {
+  const handleSolve = async () => {
+    if (!user || isSolved) return;
+    try {
+      setIsSolved(true);
+      const userDocRef = doc(db, 'users', user.uid);
+      await updateDoc(userDocRef, {
+        logicPoints: logicPoints + 10
+      });
+      setLogicPoints(prev => prev + 10);
+      
+      // Add a system message to acknowledge the solve
+      setMessages(prev => [...prev, {
+        id: Date.now().toString(),
+        role: 'model',
+        content: "🎉 **Congratulations!** You've solved the problem and earned **+10 Logic Points**! Keep up the great work.",
+        createdAt: new Date()
+      }]);
+    } catch (e) {
+      setIsSolved(false);
+      console.error("Failed to award points:", e);
+    }
+  };
+
+  const handleNextStep = async () => {
+    if (!user) return;
+    try {
+      const newPoints = Math.max(0, logicPoints - 5);
+      const userDocRef = doc(db, 'users', user.uid);
+      await updateDoc(userDocRef, {
+        logicPoints: newPoints
+      });
+      setLogicPoints(newPoints);
+    } catch (e) {
+      console.error("Failed to deduct points:", e);
+    }
+    handleSend("What is the next step?");
+  };
+
+  const handleSend = async (text: string = input, forceNewChat: boolean = false) => {
     if (!text.trim() && !attachment) return;
     
+    setIsSolved(false);
     setInput('');
     const currentAttachment = attachment;
     setAttachment(null);
@@ -273,9 +354,13 @@ export default function App() {
       textareaRef.current.style.height = '52px';
     }
 
-    let currentChatId = chatId;
+    let currentChatId = forceNewChat ? null : chatId;
 
     try {
+      if (!ai) {
+        throw new Error("Gemini API key is missing. Please add GEMINI_API_KEY to your .env file.");
+      }
+
       if (user && !currentChatId) {
         try {
           const chatRef = await addDoc(collection(db, 'chats'), {
@@ -318,18 +403,30 @@ export default function App() {
       }
 
       let systemInstruction = `You are Logical Infinity, an AI tutor. You must communicate with the user in ${language}.`;
-      if (socraticMode) {
-        systemInstruction += " Use the Socratic method: ask guiding questions instead of giving direct answers.";
-        if (socraticDepth === 'gentle') systemInstruction += " Be very gentle, provide strong hints, and ask one simple question at a time to build confidence.";
-        if (socraticDepth === 'deep') systemInstruction += " Be rigorous. Ask probing questions that deeply test fundamental understanding. Do not give away the answer easily.";
+      if (practiceMode && practiceTopic) {
+        systemInstruction += ` You are in Practice Mode. The user wants to practice the topic: '${practiceTopic}'. Your task is to give the user questions related to this topic, starting from easy to difficult. Wait for the user to answer. The user can answer by typing or uploading an image. Read their answer and give suggestions to improve, or show the correct answer if their answer is false. Track the user's progress and increase the difficulty level if the user gives the correct answer. You can give any type of question like MCQ, True/False, Fill in the blanks, short or long answer type questions. Ask one question at a time and wait for the user's response.`;
+      } else {
+        if (socraticMode) {
+          systemInstruction += " Use the Socratic method: ask guiding questions instead of giving direct answers.";
+          if (socraticDepth === 'gentle') systemInstruction += " Be very gentle, provide strong hints, and ask one simple question at a time to build confidence.";
+          if (socraticDepth === 'deep') systemInstruction += " Be rigorous. Ask probing questions that deeply test fundamental understanding. Do not give away the answer easily.";
+        }
+        
+        if (tone === 'eli5') {
+          systemInstruction += " Explain concepts simply using everyday analogies, as if explaining to a 5-year-old. Keep language simple and avoid jargon.";
+        } else if (tone === 'peer') {
+          systemInstruction += " Act as a relatable study peer. Be collaborative, casual, and explore the topic together rather than acting like a teacher.";
+        } else if (tone === 'researcher') {
+          systemInstruction += " Act as a technical researcher. Provide deep, rigorous, and highly technical explanations using precise terminology.";
+        }
       }
-      if (peerMode) systemInstruction += " Act as a study peer or classmate. Be collaborative, casual, and explore the topic together rather than acting like a teacher.";
       if (mathRendering) systemInstruction += " Use LaTeX for math equations. Format inline math with single $ and block math with double $$.";
 
       let history: any[] = [];
-      if (messages.length > 0) {
+      const currentMessages = forceNewChat ? [] : messages;
+      if (currentMessages.length > 0) {
          // Only send the last 10 messages to avoid token limits
-         const recentMessages = messages.slice(-10);
+         const recentMessages = currentMessages.slice(-10);
          history = recentMessages.map(m => {
            const parts: any[] = [];
            if (m.content) parts.push({ text: m.content });
@@ -434,11 +531,59 @@ export default function App() {
     setChatId(null);
     setAttachment(null);
     chatSessionRef.current = null;
+    setIsSolved(false);
     if (window.innerWidth < 768) setSidebarOpen(false);
   };
 
   const handleSuggestionClick = (text: string) => {
     handleSend(text);
+  };
+
+  const handleExport = async (e: React.MouseEvent, chatToExport: any, format: 'txt' | 'md') => {
+    e.stopPropagation();
+    
+    let chatMessages = [];
+    if (chatToExport.id === chatId) {
+      chatMessages = messages;
+    } else {
+      try {
+        const q = query(collection(db, 'messages'), where('chatId', '==', chatToExport.id), orderBy('createdAt', 'asc'));
+        const snapshot = await getDocs(q);
+        chatMessages = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Message[];
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, 'messages');
+        return;
+      }
+    }
+
+    if (chatMessages.length === 0) return;
+
+    let content = '';
+    if (format === 'md') {
+      content = `# Chat Export: ${chatToExport.title}\n\n`;
+      chatMessages.forEach(msg => {
+        const role = msg.role === 'user' ? 'User' : 'Logical Infinity';
+        const time = msg.createdAt ? new Date(msg.createdAt.toDate ? msg.createdAt.toDate() : msg.createdAt).toLocaleString() : 'Unknown Time';
+        content += `**${role}** (${time}):\n${msg.content}\n\n`;
+      });
+    } else {
+      content = `Chat Export: ${chatToExport.title}\n\n`;
+      chatMessages.forEach(msg => {
+        const role = msg.role === 'user' ? 'User' : 'Logical Infinity';
+        const time = msg.createdAt ? new Date(msg.createdAt.toDate ? msg.createdAt.toDate() : msg.createdAt).toLocaleString() : 'Unknown Time';
+        content += `[${time}] ${role}:\n${msg.content}\n\n`;
+      });
+    }
+
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${chatToExport.title.replace(/[^a-z0-9]/gi, '_').toLowerCase()}_export.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -503,6 +648,28 @@ export default function App() {
           </button>
         </div>
 
+        {/* Dashboard Widget */}
+        {user && (
+          <div className="px-4 py-3 mx-3 mb-2 bg-gradient-to-br from-[#2f2f2f] to-[#212121] rounded-xl border border-white/5 shadow-inner">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Dashboard</span>
+              <div className="flex items-center gap-1 text-orange-400 bg-orange-400/10 px-2 py-0.5 rounded-full" title="Weekly Streak">
+                <Flame size={12} />
+                <span className="text-xs font-bold">{currentStreak}</span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-lg bg-[#7c6ff7]/20 flex items-center justify-center text-[#7c6ff7]">
+                <Zap size={16} />
+              </div>
+              <div>
+                <div className="text-lg font-bold text-white leading-none">{logicPoints}</div>
+                <div className="text-[10px] text-gray-400 mt-0.5">Logic Points</div>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto scrollbar-thin scrollbar-thumb-[#424242] scrollbar-track-transparent">
           <div className="px-3 py-2">
             <div className="text-xs font-semibold text-gray-500 mb-2 px-2">Features</div>
@@ -521,6 +688,49 @@ export default function App() {
                         {depth}
                       </button>
                     ))}
+                  </div>
+                </div>
+              )}
+              <ToggleItem icon={<Target size={16} />} label="Practice Mode" active={practiceMode} onClick={() => setPracticeMode(!practiceMode)} />
+              {practiceMode && (
+                <div className="pl-11 pr-4 py-1 flex flex-col gap-2 mb-2">
+                  <div className="flex bg-[#212121] rounded-lg p-1 border border-white/5">
+                    <input
+                      type="text"
+                      placeholder="Enter topic..."
+                      value={practiceTopic}
+                      onChange={(e) => setPracticeTopic(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && practiceTopic.trim()) {
+                          setMessages([]);
+                          setChatId(null);
+                          setAttachment(null);
+                          chatSessionRef.current = null;
+                          if (window.innerWidth < 768) setSidebarOpen(false);
+                          setTimeout(() => {
+                            handleSend(`Start practice mode on topic: ${practiceTopic}`, true);
+                          }, 0);
+                        }
+                      }}
+                      className="flex-1 bg-transparent text-xs text-gray-200 px-2 py-1.5 outline-none"
+                    />
+                    <button
+                      onClick={() => {
+                        if (practiceTopic.trim()) {
+                          setMessages([]);
+                          setChatId(null);
+                          setAttachment(null);
+                          chatSessionRef.current = null;
+                          if (window.innerWidth < 768) setSidebarOpen(false);
+                          setTimeout(() => {
+                            handleSend(`Start practice mode on topic: ${practiceTopic}`, true);
+                          }, 0);
+                        }
+                      }}
+                      className="px-2 text-[#7c6ff7] hover:text-white transition-colors"
+                    >
+                      <Plus size={14} />
+                    </button>
                   </div>
                 </div>
               )}
@@ -547,7 +757,6 @@ export default function App() {
                 </select>
               </div>
               <ToggleItem icon={<Calculator size={16} />} label="Math Rendering" active={mathRendering} onClick={() => setMathRendering(!mathRendering)} />
-              <ToggleItem icon={<Users size={16} />} label="Peer Mode" active={peerMode} onClick={() => setPeerMode(!peerMode)} />
             </div>
           </div>
 
@@ -560,12 +769,36 @@ export default function App() {
                   onClick={() => {
                     setChatId(chat.id);
                     chatSessionRef.current = null;
+                    setIsSolved(false);
                     if (window.innerWidth < 768) setSidebarOpen(false);
                   }}
-                  className={`flex items-center gap-3 px-2 py-2 text-sm text-gray-300 hover:bg-[#2f2f2f] rounded-lg cursor-pointer transition-colors truncate ${chatId === chat.id ? 'bg-[#2f2f2f]' : ''}`}
+                  className={`flex items-center gap-3 px-2 py-2 text-sm text-gray-300 hover:bg-[#2f2f2f] rounded-lg cursor-pointer transition-colors group ${chatId === chat.id ? 'bg-[#2f2f2f]' : ''}`}
                 >
                   <MessageSquare size={16} className="shrink-0" />
-                  <span className="truncate">{chat.title}</span>
+                  <span className="truncate flex-1">{chat.title}</span>
+                  
+                  <div className="relative group/export">
+                    <button 
+                      className="p-1 text-gray-400 hover:text-white rounded transition-colors opacity-0 group-hover:opacity-100"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <Download size={14} />
+                    </button>
+                    <div className="absolute right-0 top-full mt-1 w-24 bg-[#2f2f2f] rounded-lg shadow-xl border border-white/10 overflow-hidden hidden group-hover/export:block z-50">
+                      <button 
+                        onClick={(e) => handleExport(e, chat, 'txt')}
+                        className="w-full text-left px-3 py-2 text-xs text-gray-300 hover:bg-white/5 transition-colors"
+                      >
+                        Export .txt
+                      </button>
+                      <button 
+                        onClick={(e) => handleExport(e, chat, 'md')}
+                        className="w-full text-left px-3 py-2 text-xs text-gray-300 hover:bg-white/5 transition-colors"
+                      >
+                        Export .md
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )) : (
                 <div className="px-2 py-2 text-sm text-gray-500">No recent chats</div>
@@ -624,6 +857,26 @@ export default function App() {
             </button>
             <span className="font-medium text-lg md:hidden">Logical Infinity</span>
           </div>
+          
+          <div className="hidden md:flex items-center gap-2 bg-[#2f2f2f]/80 backdrop-blur-sm px-3 py-1.5 rounded-full border border-white/10">
+            <span className="text-xs font-medium text-gray-400 mr-1">Tone:</span>
+            <div className="flex gap-1">
+              {(['eli5', 'peer', 'researcher'] as const).map(t => (
+                <button
+                  key={t}
+                  onClick={() => setTone(t)}
+                  className={`px-3 py-1 text-xs font-medium rounded-full capitalize transition-colors ${
+                    tone === t 
+                      ? 'bg-[#7c6ff7] text-white shadow-sm' 
+                      : 'text-gray-400 hover:text-gray-200 hover:bg-white/5'
+                  }`}
+                >
+                  {t === 'eli5' ? 'ELI5' : t}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="flex items-center gap-2">
             {user && (
               <div className="w-8 h-8 rounded-full bg-[#7c6ff7] flex items-center justify-center text-sm font-medium text-white shadow-sm">
@@ -754,14 +1007,23 @@ export default function App() {
                 </div>
               )}
               {socraticMode && messages.length > 0 && messages[messages.length - 1].role === 'model' && !isTyping && (
-                <div className="py-2 flex justify-start">
+                <div className="py-2 flex justify-start gap-2 ml-[48px]">
                   <button
-                    onClick={() => handleSend("What is the next step?")}
-                    className="flex items-center gap-2 px-4 py-2 bg-[#7c6ff7]/10 text-[#7c6ff7] border border-[#7c6ff7]/20 rounded-full text-sm font-medium hover:bg-[#7c6ff7]/20 transition-colors ml-[48px]"
+                    onClick={handleNextStep}
+                    className="flex items-center gap-2 px-4 py-2 bg-[#7c6ff7]/10 text-[#7c6ff7] border border-[#7c6ff7]/20 rounded-full text-sm font-medium hover:bg-[#7c6ff7]/20 transition-colors"
                   >
-                    <span>Guide me to the next step</span>
+                    <span>Guide me to the next step (-5 pts)</span>
                     <ArrowUp size={14} className="rotate-45" />
                   </button>
+                  {!isSolved && (
+                    <button
+                      onClick={handleSolve}
+                      className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-400 hover:to-orange-500 text-white border border-orange-500/20 rounded-full text-sm font-medium transition-colors shadow-sm"
+                    >
+                      <CheckCheck size={14} />
+                      <span>Mark as Solved (+10 pts)</span>
+                    </button>
+                  )}
                 </div>
               )}
               <div ref={messagesEndRef} />
@@ -771,9 +1033,10 @@ export default function App() {
 
         {/* Input Area */}
         <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-[#212121] via-[#212121] to-transparent pt-6 pb-6 px-4 md:px-8">
-          <div className="max-w-3xl mx-auto relative">
-            {attachment && (
-              <div className="absolute bottom-full left-0 mb-3 p-2 bg-[#2f2f2f] rounded-xl border border-white/10 flex items-center gap-3 max-w-sm shadow-xl">
+          <div className="max-w-3xl mx-auto relative flex flex-col items-center">
+            <div className="w-full relative">
+              {attachment && (
+                <div className="absolute bottom-full left-0 mb-3 p-2 bg-[#2f2f2f] rounded-xl border border-white/10 flex items-center gap-3 max-w-sm shadow-xl">
                 {attachment.mimeType.startsWith('image/') ? (
                   <div className="relative w-14 h-14 rounded-lg overflow-hidden bg-black/20 border border-white/5">
                     <img src={attachment.data} alt="Attachment preview" className="w-full h-full object-cover" />
@@ -856,6 +1119,7 @@ export default function App() {
               >
                 <ArrowUp size={18} className="stroke-[3]" />
               </button>
+            </div>
             </div>
             <div className="text-center mt-2 text-xs text-gray-500">
               Logical Infinity · Powered by Gemini Pro

@@ -10,7 +10,10 @@
         "name": { "type": "string" },
         "photoUrl": { "type": "string" },
         "role": { "type": "string", "enum": ["user", "admin"] },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "logicPoints": { "type": "number", "description": "User's logic points" },
+        "currentStreak": { "type": "number", "description": "User's current streak" },
+        "lastActiveDate": { "type": "string", "description": "User's last active date (YYYY-MM-DD)" }
       },
       "required": ["uid", "email", "role", "createdAt"]
     },

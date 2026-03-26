@@ -15,6 +15,9 @@ service cloud.firestore {
     //   - photoUrl: string (optional) - User photo URL
     //   - role: string (required, enum: 'user', 'admin') - User role
     //   - createdAt: timestamp (required, immutable) - Creation time
+    //   - logicPoints: number (optional) - User's logic points
+    //   - currentStreak: number (optional) - User's current streak
+    //   - lastActiveDate: string (optional) - User's last active date (YYYY-MM-DD)
     //
     // Collection: chats
     // Document ID: {chatId}
@@ -82,11 +85,14 @@ service cloud.firestore {
     // Domain Validators
     // ===============================================================
     function isValidUser(data) {
-      return hasOnlyAllowedFields(['uid', 'email', 'name', 'photoUrl', 'role', 'createdAt']) &&
+      return hasOnlyAllowedFields(['uid', 'email', 'name', 'photoUrl', 'role', 'createdAt', 'logicPoints', 'currentStreak', 'lastActiveDate']) &&
              data.uid is string && data.uid.size() > 0 && data.uid.size() < 100 &&
              data.email is string && isValidEmail(data.email) && data.email.size() < 255 &&
              (!('name' in data) || (data.name is string && data.name.size() < 100)) &&
              (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() < 1000)) &&
+             (!('logicPoints' in data) || (data.logicPoints is number && data.logicPoints >= 0)) &&
+             (!('currentStreak' in data) || (data.currentStreak is number && data.currentStreak >= 0)) &&
+             (!('lastActiveDate' in data) || (data.lastActiveDate is string && data.lastActiveDate.size() == 10)) &&
              data.role in ['user', 'admin'] &&
              data.createdAt is timestamp;
     }
