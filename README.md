@@ -69,8 +69,4 @@ This project includes `.vscode` settings to make your development experience smo
 - **File Uploads**: Analyze images and documents.
 - **Gamification**: Earn Logic Points and track your daily streaks.
 
-## Troubleshooting
 
-- **"Gemini API key is missing"**: Ensure your `.env` file is named exactly `.env` (no extensions) and is in the root folder (same level as `package.json`). Restart the dev server after adding the file.
-- **Firebase Auth Errors**: If Google Sign-In fails, check your browser console. If it mentions unauthorized domains, you may need to use your own Firebase project as described in Step 4.
-- **Port in Use**: If port 3000 is in use, Vite will automatically try the next available port. Check the terminal output for the correct URL.
